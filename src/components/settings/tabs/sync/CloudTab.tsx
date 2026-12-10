@@ -36,6 +36,8 @@ import { useForceUpdater } from "@utils/react";
 import { findComponentByCodeLazy } from "@webpack";
 import { Alerts, SearchableSelect, Select, useState } from "@webpack/common";
 
+import { DistraSyncSection } from "../../../../distraplugins/distraSync/CloudSection";
+
 const ICON_STYLE: React.CSSProperties = { width: 20, height: 20, borderRadius: 4, verticalAlign: "middle" };
 
 function EquicordIcon() {
@@ -222,6 +224,8 @@ function CloudTab() {
                     Enable cloud integration above to use settings sync features.
                 </Notice.Warning>
             )}
+
+            <DistraSyncSection />
 
             <Divider className={Margins.top20} />
 

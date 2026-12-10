@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Distra Sync: keeps PinDMs, BlockKeywords and Timezones the same here and in Distra for iOS,
+// Distra Sync (built in; its settings are in the Cloud tab, CloudSection.tsx): keeps PinDMs, BlockKeywords and Timezones the same here and in Distra for iOS,
 // through one JSON file in a private GitHub Gist or on your own server. The format and merge rules
 // are shared with iOS: https://github.com/OMetaVR/Distra/blob/main/docs/SYNC.md
 
@@ -27,7 +27,7 @@ const AFTER_CHANGE_MS = 5_000;
 interface Section { updatedAt: number; by: string; data: any; }
 interface Envelope { format: string; version: number; sections: Record<string, Section>; }
 
-const settings = definePluginSettings({
+export const settings = definePluginSettings({
     backend: {
         type: OptionType.SELECT,
         description: "Where the sync file lives",
@@ -201,7 +201,7 @@ async function checkForChanges() {
     }
 }
 
-function syncNow(): Promise<string> {
+export function syncNow(): Promise<string> {
     return syncing ??= (async () => {
         try {
             const store = backend();
@@ -235,8 +235,10 @@ function syncNow(): Promise<string> {
 
 export default definePlugin({
     name: "DistraSync",
-    description: "Keeps PinDMs, BlockKeywords and Timezones in sync with Distra for iOS, through a private GitHub Gist or your own server.",
+    description: "Keeps PinDMs, BlockKeywords and Timezones in sync with Distra for iOS, through a private GitHub Gist or your own server. Set it up in the Cloud tab.",
     authors: [EquicordDevs.mmeta],
+    // Built in: always on, and does nothing until a backend is chosen in the Cloud tab.
+    required: true,
     settings,
 
     toolboxActions: {

@@ -47,6 +47,10 @@ string literals, template literals and JSX text, never identifiers, imports, sto
   CSS masks. The plugin starts at `Init` so the pack is loaded before Discord's first render.
 - `src/distraplugins/statIdler.desktop/` - Distra plugin: idles Streaming badge progress by streaming the screen silently in
   the current voice channel (STREAM_START with a desktop source). Badge ids: Streaming 19, Game Time 20, Game Variety 21.
+- `src/distraplugins/distraSync/` - Distra Sync (built in, `required`): PinDMs, BlockKeywords and Timezones shared with
+  Distra for iOS through a Gist or a GET/PUT endpoint (format: OMetaVR/Distra `docs/SYNC.md`). Requests run in `native.ts`
+  (Discord's CSP). Its settings render in the Cloud tab: one `<DistraSyncSection />` line (and its import) in
+  `src/components/settings/tabs/sync/CloudTab.tsx`, before "Danger Zone".
 - `src/distraplugins/customFonts/` - Distra plugin: Distra for iOS's Font Loader on desktop (Google Fonts or .ttf/.otf links,
   separate text and code fonts, headings, messages-only scope, size, weight, line spacing, matching gg sans). Registers
   FontFace objects under Discord's own family names. Its settings use iOS's `FontLoaderSettings` shape for future sync.
