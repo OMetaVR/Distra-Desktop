@@ -12,8 +12,8 @@ import * as DataStore from "@api/DataStore";
 import { definePluginSettings, Settings } from "@api/Settings";
 import { EquicordDevs } from "@utils/constants";
 import { Logger } from "@utils/Logger";
-import definePlugin, { OptionType } from "@utils/types";
-import { showToast } from "@webpack/common";
+import definePlugin, { OptionType, PluginNative } from "@utils/types";
+import { FluxDispatcher, showToast } from "@webpack/common";
 
 const logger = new Logger("DistraSync");
 const FILE = "distra-sync.json";
@@ -39,7 +39,7 @@ const settings = definePluginSettings({
     },
     gistToken: { type: OptionType.STRING, description: "GitHub token (gist scope)", default: "" },
     gistId: { type: OptionType.STRING, description: "Gist ID (empty: created on the first sync)", default: "" },
-    endpointUrl: { type: OptionType.STRING, description: "Server URL (must allow requests from Discord: CORS)", default: "" },
+    endpointUrl: { type: OptionType.STRING, description: "Server URL (GET and PUT of one JSON file)", default: "" },
     endpointToken: { type: OptionType.STRING, description: "Server bearer token (optional)", default: "" },
     syncPinDms: { type: OptionType.BOOLEAN, description: "Sync PinDMs categories", default: true },
     syncBlockKeywords: { type: OptionType.BOOLEAN, description: "Sync BlockKeywords words (BlockKeywords applies them after a restart)", default: true },
@@ -75,10 +75,20 @@ const SECTIONS: SyncSection[] = [
         },
         write: async data => {
             const s = pluginSettings("PinDMs");
-            if (data?.categories && typeof data.categories === "object") s.userBasedCategoryList = clone(data.categories);
+            if (data?.categories && typeof data.categories === "object") {
+                // In place: PinDMs keeps a reference to the current user's array from startup.
+                const lists = (s.userBasedCategoryList ??= {});
+                for (const [userId, categories] of Object.entries<any>(clone(data.categories))) {
+                    if (!Array.isArray(categories)) continue;
+                    const list = (lists[userId] ??= []);
+                    list.splice(0, list.length, ...categories);
+                }
+            }
             if (typeof data?.canCollapseDmSection === "boolean") s.canCollapseDmSection = data.canCollapseDmSection;
             // Desktop stores the order as an enum (0 recent, 1 custom).
             if (data?.pinOrder === "recent" || data?.pinOrder === "custom") s.pinOrder = typeof s.pinOrder === "number" ? (data.pinOrder === "custom" ? 1 : 0) : data.pinOrder;
+            // What PinDMs itself does after a settings change, to redraw the DM list.
+            FluxDispatcher.dispatch({ type: "FRIENDS_LIST_TEAR_DOWN" });
         },
     },
     {
@@ -107,9 +117,15 @@ const SECTIONS: SyncSection[] = [
 
 // ---------------------------------------------------------------- backends
 
-async function check(response: Response, what: string) {
-    if (response.ok) return response;
-    throw new Error(`${what}: ${response.status} ${(await response.text().catch(() => "")).slice(0, 120)}`);
+const Native = VencordNative.pluginHelpers.DistraSync as PluginNative<typeof import("./native")>;
+
+interface Reply { status: number; text: string; }
+
+async function http(url: string, method: string, headers: Record<string, string>, what: string, body?: string, allow404 = false): Promise<Reply> {
+    const reply = await Native.request(url, method, headers, body);
+    if (reply.error) throw new Error(`${what}: ${reply.error}`);
+    if ((reply.status >= 200 && reply.status < 300) || (allow404 && reply.status === 404)) return reply;
+    throw new Error(`${what}: ${reply.status} ${reply.text.slice(0, 120)}`);
 }
 
 interface Backend { get(): Promise<string>; put(text: string): Promise<void>; }
@@ -117,21 +133,18 @@ interface Backend { get(): Promise<string>; put(text: string): Promise<void>; }
 function backend(): Backend | null {
     const s = settings.store;
     if (s.backend === "gist" && s.gistToken.trim()) {
-        const headers = { Authorization: `Bearer ${s.gistToken.trim()}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" };
+        const headers = { Authorization: `Bearer ${s.gistToken.trim()}`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "DistraSync" };
         return {
             async get() {
                 if (!s.gistId) return "";
-                const file = (await (await check(await fetch(`https://api.github.com/gists/${s.gistId}`, { headers }), "GitHub")).json())?.files?.[FILE];
+                const file = JSON.parse((await http(`https://api.github.com/gists/${s.gistId}`, "GET", headers, "GitHub")).text)?.files?.[FILE];
                 if (!file) return "";
-                return file.truncated && file.raw_url ? (await check(await fetch(file.raw_url), "GitHub")).text() : file.content ?? "";
+                return file.truncated && file.raw_url ? (await http(file.raw_url, "GET", headers, "GitHub")).text : file.content ?? "";
             },
             async put(text) {
-                const response = await check(await fetch(s.gistId ? `https://api.github.com/gists/${s.gistId}` : "https://api.github.com/gists", {
-                    method: s.gistId ? "PATCH" : "POST",
-                    headers,
-                    body: JSON.stringify({ description: "Distra sync", files: { [FILE]: { content: text } }, ...(s.gistId ? {} : { public: false }) }),
-                }), "GitHub");
-                if (!s.gistId) s.gistId = (await response.json()).id;
+                const reply = await http(s.gistId ? `https://api.github.com/gists/${s.gistId}` : "https://api.github.com/gists", s.gistId ? "PATCH" : "POST", headers, "GitHub",
+                    JSON.stringify({ description: "Distra sync", files: { [FILE]: { content: text } }, ...(s.gistId ? {} : { public: false }) }));
+                if (!s.gistId) s.gistId = JSON.parse(reply.text).id;
             },
         };
     }
@@ -139,11 +152,11 @@ function backend(): Backend | null {
         const headers: Record<string, string> = { "Content-Type": "application/json", ...(s.endpointToken.trim() ? { Authorization: `Bearer ${s.endpointToken.trim()}` } : {}) };
         return {
             async get() {
-                const response = await fetch(s.endpointUrl.trim(), { headers });
-                return response.status === 404 ? "" : (await check(response, "Sync server")).text();
+                const reply = await http(s.endpointUrl.trim(), "GET", headers, "Sync server", undefined, true);
+                return reply.status === 404 ? "" : reply.text;
             },
             async put(text) {
-                await check(await fetch(s.endpointUrl.trim(), { method: "PUT", headers, body: text }), "Sync server");
+                await http(s.endpointUrl.trim(), "PUT", headers, "Sync server", text);
             },
         };
     }
@@ -171,7 +184,9 @@ let syncing: Promise<string> | undefined;
 let changeTimer: ReturnType<typeof setTimeout> | undefined;
 let timers: ReturnType<typeof setInterval>[] = [];
 
-const localUpdatedAt = () => (settings.store.localUpdatedAt ??= {});
+const localUpdatedAt = (): Record<string, number> => ({ ...settings.store.localUpdatedAt });
+// Replaced as a whole: nested writes to a private setting aren't saved.
+const setLocalUpdatedAt = (id: string, at: number) => void (settings.store.localUpdatedAt = { ...settings.store.localUpdatedAt, [id]: at });
 const active = () => SECTIONS.filter(section => section.on());
 
 async function checkForChanges() {
@@ -180,7 +195,7 @@ async function checkForChanges() {
         const before = snapshots.get(section.id);
         snapshots.set(section.id, now);
         if (before === undefined || before === now) continue;
-        localUpdatedAt()[section.id] = Date.now();
+        setLocalUpdatedAt(section.id, Date.now());
         clearTimeout(changeTimer);
         changeTimer = setTimeout(() => void syncNow().catch(() => { }), AFTER_CHANGE_MS);
     }
@@ -200,7 +215,7 @@ function syncNow(): Promise<string> {
                 const theirs = remote.sections[section.id];
                 if (theirs && theirs.updatedAt > mine.updatedAt) {
                     await section.write(theirs.data);
-                    localUpdatedAt()[section.id] = theirs.updatedAt;
+                    setLocalUpdatedAt(section.id, theirs.updatedAt);
                     snapshots.set(section.id, JSON.stringify(await section.read()));
                     pulled.push(section.id);
                 } else if (!theirs || mine.updatedAt > theirs.updatedAt) {
